@@ -1,21 +1,39 @@
-from typing import Literal
-
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 
-from app.services.blog_service import generate_blog_content
+from app.services.blog_service import generate_blog_stream
 
+# Initialize the router with a shared URL prefix (/api/blogs) and Swagger UI tag
 router = APIRouter(prefix="/api/blogs", tags=["Blogs"])
 
-
+# Define Pydantic schema with custom validators to handle casing variations smoothly
 class BlogRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=200)
-    tone: Literal["professional", "casual", "educational"] = "professional"
-    length: Literal["short", "medium", "long"] = "medium"
+    tone: str = "professional"
+    length: str = "medium"
 
+    @field_validator("tone")
+    @classmethod
+    def validate_tone(cls, v: str) -> str:
+        # Convert frontend input to lowercase and validate against allowed options
+        v_lower = v.lower()
+        if v_lower not in ["professional", "casual", "educational"]:
+            return "professional"
+        return v_lower
 
-@router.post("/generate")
-async def generate_blog(request: BlogRequest):
+    @field_validator("length")
+    @classmethod
+    def validate_length(cls, v: str) -> str:
+        # Convert frontend input to lowercase and validate against allowed options
+        v_lower = v.lower()
+        if v_lower not in ["short", "medium", "long"]:
+            return "medium"
+        return v_lower
+
+# Define streaming endpoint route
+@router.post("/generate-stream")
+async def generate_blog_stream_endpoint(request: BlogRequest):
     topic = request.topic.strip()
 
     if len(topic) < 3:
@@ -24,27 +42,11 @@ async def generate_blog(request: BlogRequest):
             detail="Topic must contain at least 3 non-space characters.",
         )
 
-    try:
-        blog = await generate_blog_content(
+    return StreamingResponse(
+        generate_blog_stream(
             topic=topic,
             tone=request.tone,
             length=request.length,
-        )
-
-        return {
-            "message": "Blog generated successfully",
-            "topic": topic,
-            "tone": request.tone,
-            "length": request.length,
-            "blog": blog,
-        }
-
-    except HTTPException:
-        raise
-
-    except Exception as exc:
-        print(f"Blog generation failed: {exc}")
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to generate the blog. Check whether Ollama is running.",
-        ) from exc
+        ),
+        media_type="text/plain"
+    )

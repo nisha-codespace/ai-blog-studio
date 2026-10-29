@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.blogs import router as blogs_router
 
 app = FastAPI(title="AI Blog Studio")
+app.include_router(blogs_router)
 
 app.add_middleware(
     CORSMiddleware,

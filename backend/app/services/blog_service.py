@@ -1,9 +1,21 @@
-import httpx
+import os
+from pathlib import Path
 
-OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
-MODEL_NAME = "qwen2.5:3b"
+from dotenv import load_dotenv
+from google import genai
 
-async def generate_blog_content(topic: str, tone: str, length: str):
+
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+load_dotenv(ENV_FILE)
+
+API_KEY = os.getenv("GEMINI_API_KEY")
+MODEL_NAME = "gemini-3.5-flash-lite"
+
+
+async def generate_blog_stream(topic: str, tone: str, length: str):
+    if not API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
     prompt = f"""
     You are a professional blog writer.
 
@@ -16,23 +28,16 @@ async def generate_blog_content(topic: str, tone: str, length: str):
     1. Give the blog a clear, engaging title.
     2. Write an introduction.
     3. Include 3 to 5 sections with meaningful headings.
-    4. Explain the topic with useful details and examples.
-    5. Finish with a conclusion.
-    6. Avoid repetitive sentences.
-    7. Return only the blog content, without discussing these instructions.
+    4. Finish with a conclusion.
+    5. Return only the blog content, without discussing these instructions.
     """
-    async with httpx.AsyncClient(timeout=180.0) as client:
-        response = await client.post(
-            OLLAMA_URL,
-            json={
-                "model": MODEL_NAME,
-                "prompt": prompt,
-                "stream": False,
-            },
+
+    async with genai.Client(api_key=API_KEY).aio as client:
+        response_stream = await client.models.generate_content_stream(
+            model=MODEL_NAME,
+            contents=prompt,
         )
 
-
-        response.raise_for_status()
-        result = response.json()
-
-    return result["response"].strip()
+        async for chunk in response_stream:
+            if chunk.text:
+                yield chunk.text

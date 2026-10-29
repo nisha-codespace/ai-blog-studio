@@ -5,7 +5,9 @@ app =FastAPI()
 @app.get("/")
 
 def home():
-    return{"message":"welcometo AI Blog Studio"}@app.get("/about")
+    return{"message":"welcometo AI Blog Studio"}
+
+@app.get("/about")
 def about():
     return {
         "project": "AI Blog Studio",

@@ -14,48 +14,68 @@ function App() {
   const [generatedBlog, setGeneratedBlog] = useState('')
 
 
-  async function handleSubmit(event) {
-    event.preventDefault()
+async function handleSubmit(event) {
+  event.preventDefault()
 
-    if (!topic.trim()) {
-      setNotice('Please enter a topic before creating your blog.')
-      return
-    }
-
-    setIsLoading(true)
-    setNotice('')
-    setGeneratedBlog('')
-
-    try {
-      const response = await fetch('http://localhost:8000/generate-blog', 
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            topic: topic.trim(),
-            tone: tone.toLowerCase(),
-            length: length.toLowerCase(),
-          }),
-        }
-      )
-
-      const data = await response.json()
-
-      if(!response.ok) {
-        throw new Error(data.
-          detail || 'FAiled to generate blog. Please try again later.'
-        )
-      }
-      setGeneratedBlog(data.blog)
-    } catch (error) {
-      setNotice(error.message)
-    } finally {
-      setIsLoading(false)
-    }
+  if (!topic.trim()) {
+    setNotice('Please enter a topic before creating your blog.')
+    return
   }
 
+  setIsLoading(true)
+  setNotice('')
+  setGeneratedBlog('')
+
+  try {
+    const response = await fetch(
+      'http://localhost:8000/api/blogs/generate-stream',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          topic: topic.trim(),
+          tone: tone.toLowerCase(),
+          length: length.toLowerCase(),
+        }),
+      }
+    )
+
+    if (!response.ok) {
+      const errorText = await response.text()
+      throw new Error(errorText || 'Failed to generate blog.')
+    }
+
+    if (!response.body) {
+      throw new Error('No response body received from the server.')
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let accumulatedText = ''
+
+    while (true) {
+      const { value, done } = await reader.read()
+
+      if (done) {
+        break
+      }
+
+      accumulatedText += decoder.decode(value, { stream: true })
+      setGeneratedBlog(accumulatedText)
+    }
+    console.log('Stream finished successfully')
+    accumulatedText += decoder.decode()
+    setGeneratedBlog(accumulatedText)
+
+  } catch (error) {
+    setNotice(error.message || 'Something went wrong while generating the blog.')
+  } finally {
+  console.log('Finally block executed')
+  setIsLoading(false)
+}
+}
   return (
     <div className="dashboard">
       <aside className="sidebar">
