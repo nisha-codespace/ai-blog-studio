@@ -12,7 +12,8 @@ API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 
-async def generate_blog_stream(topic: str, tone: str, length: str):
+async def generate_blog_stream(
+                               topic: str,tone: str,length: str,language: str,image_count: int,hero_image: bool,style: str):
     if not API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
@@ -23,6 +24,13 @@ async def generate_blog_stream(topic: str, tone: str, length: str):
 
     Tone: {tone}
     Length: {length}
+    
+
+    Length guidelines:
+    - Short: approximately 300-500 words.   
+    - Medium: approximately 600-900 words.
+    - Long: approximately 1000-1500 words.
+    Language: {language}
 
     Requirements:
     1. Give the blog a clear, engaging title.

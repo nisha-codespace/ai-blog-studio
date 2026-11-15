@@ -3,7 +3,7 @@ import './App.css'
 
 function App() {
   const [topic, setTopic] = useState('')
-  const [tone, setTone] = useState('Technical')
+  const [tone, setTone] = useState('Professional')
   const [language, setLanguage] = useState('English')
   const [length, setLength] = useState('Medium')
   const [imageCount, setImageCount] = useState('3')
@@ -38,7 +38,12 @@ async function handleSubmit(event) {
           topic: topic.trim(),
           tone: tone.toLowerCase(),
           length: length.toLowerCase(),
+          language: language,
+          imageCount: Number(imageCount),
+          heroImage: heroImage,
+          style: style,
         }),
+
       }
     )
 

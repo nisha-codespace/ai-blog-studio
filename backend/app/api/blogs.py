@@ -12,7 +12,10 @@ class BlogRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=200)
     tone: str = "professional"
     length: str = "medium"
-
+    language: str = "English"
+    image_count: int = Field(default=3, ge=0, le=8, alias="imageCount")
+    hero_image: bool = Field(default=False, alias="heroImage")
+    style: str = "Minimal line art"
     @field_validator("tone")
     @classmethod
     def validate_tone(cls, v: str) -> str:
@@ -47,6 +50,10 @@ async def generate_blog_stream_endpoint(request: BlogRequest):
             topic=topic,
             tone=request.tone,
             length=request.length,
+            language=request.language,
+            image_count=request.image_count,
+            hero_image=request.hero_image,
+            style=request.style,
         ),
         media_type="text/plain"
     )
