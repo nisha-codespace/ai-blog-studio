@@ -32,6 +32,10 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 #Decodes it into binary bytes , Saves the PNG file , Returns its URL.
 async def generate_image(topic: str, style: str):
     prompt = create_image_prompt(topic, style)
+
+    if not CLOUDFLARE_API_TOKEN or not CLOUDFLARE_ACCOUNT_ID:
+        raise RuntimeError("Cloudflare credentials are not configured.")
+
     filename = f"{uuid.uuid4()}.png"
     async with genai.Client(api_key=API_KEY).aio as client:
         interaction = await client.interactions.create(
