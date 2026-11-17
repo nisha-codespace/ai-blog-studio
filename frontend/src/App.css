@@ -662,7 +662,40 @@
   line-height: 1.6;
   text-align: center;
 }
+/* =========================================
+   GENERATED IMAGES
+   ========================================= */
 
+.generated-images {
+  margin-top: 30px;
+  padding: clamp(20px, 3vw, 32px);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: #fcfcff;
+}
+
+.generated-images h2 {
+  margin-bottom: 22px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.generated-images-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 18px;
+}
+
+.generated-images-grid img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+}
 /* =========================================
    11. GENERATED BLOG
    ========================================= */

@@ -12,75 +12,108 @@ function App() {
   const [notice, setNotice] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [generatedBlog, setGeneratedBlog] = useState('')
+  const [generatedImages, setGeneratedImages] = useState([])
 
+  async function handleSubmit(event) {
+    event.preventDefault()
 
-async function handleSubmit(event) {
-  event.preventDefault()
-
-  if (!topic.trim()) {
-    setNotice('Please enter a topic before creating your blog.')
-    return
-  }
-
-  setIsLoading(true)
-  setNotice('')
-  setGeneratedBlog('')
-
-  try {
-    const response = await fetch(
-      'http://localhost:8000/api/blogs/generate-stream',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          topic: topic.trim(),
-          tone: tone.toLowerCase(),
-          length: length.toLowerCase(),
-          language: language,
-          imageCount: Number(imageCount),
-          heroImage: heroImage,
-          style: style,
-        }),
-
-      }
-    )
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(errorText || 'Failed to generate blog.')
+    if (!topic.trim()) {
+      setNotice('Please enter a topic before creating your blog.')
+      return
     }
 
-    if (!response.body) {
-      throw new Error('No response body received from the server.')
-    }
+    setIsLoading(true)
+    setNotice('')
+    setGeneratedBlog('')
 
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let accumulatedText = ''
+    try {
+      const response = await fetch(
+        'http://localhost:8000/api/blogs/generate-stream',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            topic: topic.trim(),
+            tone: tone.toLowerCase(),
+            length: length.toLowerCase(),
+            language: language,
+            imageCount: Number(imageCount),
+            heroImage: heroImage,
+            style: style,
+          }),
 
-    while (true) {
-      const { value, done } = await reader.read()
+        }
+      )
 
-      if (done) {
-        break
+      if (!response.ok) {
+        const errorText = await response.text()
+        throw new Error(errorText || 'Failed to generate blog.')
       }
 
-      accumulatedText += decoder.decode(value, { stream: true })
+      if (!response.body) {
+        throw new Error('No response body received from the server.')
+      }
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let accumulatedText = ''
+
+      while (true) {
+        const { value, done } = await reader.read()
+
+        if (done) {
+          break
+        }
+
+        accumulatedText += decoder.decode(value, { stream: true })
+        setGeneratedBlog(accumulatedText)
+      }
+      console.log('Stream finished successfully')
+      accumulatedText += decoder.decode()
       setGeneratedBlog(accumulatedText)
-    }
-    console.log('Stream finished successfully')
-    accumulatedText += decoder.decode()
-    setGeneratedBlog(accumulatedText)
 
-  } catch (error) {
-    setNotice(error.message || 'Something went wrong while generating the blog.')
-  } finally {
-  console.log('Finally block executed')
-  setIsLoading(false)
-}
-}
+      if (Number(imageCount) > 0 || heroImage) {
+        setNotice('Blog generated. Now creating images...')
+
+        try {
+          const imageResponse = await fetch(
+            'http://localhost:8000/api/blogs/generate-images',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                topic: topic.trim(),
+                imageCount: Number(imageCount),
+                heroImage: heroImage,
+                style: style,
+              }),
+            }
+          )
+
+          if (!imageResponse.ok) {
+            throw new Error('Failed to generate images.')
+          }
+
+          const imageData = await imageResponse.json()
+          setGeneratedImages(imageData.images)
+
+        } catch (imageError) {
+          setNotice(
+            `Blog generated, but images could not be generated: ${imageError.message}`
+          )
+        }
+      }
+    } catch (error) {
+      setNotice(error.message || 'Something went wrong while generating the blog.')
+    } finally {
+      console.log('Finally block executed')
+      setIsLoading(false)
+    }
+  }
   return (
     <div className="dashboard">
       <aside className="sidebar">
@@ -312,9 +345,8 @@ async function handleSubmit(event) {
                       'Photographic',
                     ].map((option) => (
                       <button
-                        className={`style-option ${
-                          style === option ? 'selected' : ''
-                        }`}
+                        className={`style-option ${style === option ? 'selected' : ''
+                          }`}
                         type="button"
                         key={option}
                         onClick={() => setStyle(option)}
@@ -344,13 +376,13 @@ async function handleSubmit(event) {
                 </label>
 
                 <button
-  className="primary-button submit-button"
-  type="submit"
-  disabled={isLoading}
->
-  {isLoading ? 'Generating...' : 'Generate Blog'}
-  {!isLoading && <span> →</span>}
-</button>
+                  className="primary-button submit-button"
+                  type="submit"
+                  disabled={isLoading}
+                >
+                  {isLoading ? 'Generating...' : 'Generate Blog'}
+                  {!isLoading && <span> →</span>}
+                </button>
 
                 {notice && (
                   <p className="form-notice" role="status">
@@ -362,14 +394,30 @@ async function handleSubmit(event) {
                   Your ideas stay yours. Generation will be connected next.
                 </p>
               </form>
+
+              {generatedImages.length > 0 && (
+                <section className="generated-images">
+                  <h2>Generated Images</h2>
+
+                  <div className="generated-images-grid">
+                    {generatedImages.map((imageUrl, index) => (
+                      <img
+                        key={imageUrl}
+                        src={`http://localhost:8000${imageUrl}`}
+                        alt={`AI-generated illustration ${index + 1} about ${topic}`}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
               {generatedBlog && (
                 <section className="generated-blog">
-                        <h2>Generated Blog</h2>
-                        <div className="generated-blog-content">
+                  <h2>Generated Blog</h2>
+                  <div className="generated-blog-content">
                     {generatedBlog}
                   </div>
-              </section>   
-                )}
+                </section>
+              )}
             </article>
 
             <aside className="right-column">
