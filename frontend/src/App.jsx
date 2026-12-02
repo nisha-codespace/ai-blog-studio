@@ -1,7 +1,57 @@
-import { useState } from 'react'
-import './App.css'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowDown,
+  BookOpen,
+  CheckCircle2,
+  Feather,
+  Image as ImageIcon,
+  Menu,
+  Moon,
+  Plus,
+  Sparkles,
+  Sun,
+} from 'lucide-react'
+import { ArticleCanvas } from './components/ArticleCanvas'
+import { BriefForm } from './components/BriefForm'
+import { ProjectsLibrary } from './components/ProjectsLibrary'
+import { StudioSidebar } from './components/StudioSidebar'
+import { Badge } from './components/ui/Badge'
+import { Button } from './components/ui/Button'
+import { Card, CardContent } from './components/ui/Card'
+import {
+  API_BASE_URL,
+  cn,
+  computeReadStats,
+  extractBlogTitle,
+} from './lib/utils'
 
-function App() {
+const STORAGE_PROJECTS_KEY = 'ai-blog-studio:projects:v1'
+const STORAGE_THEME_KEY = 'ai-blog-studio:theme'
+
+function loadStoredProjects() {
+  try {
+    const raw = localStorage.getItem(STORAGE_PROJECTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function getInitialTheme() {
+  if (typeof document !== 'undefined') {
+    return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+  }
+  return 'light'
+}
+
+export function App() {
+  const [theme, setTheme] = useState(getInitialTheme)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activeSection, setActiveSection] = useState('studio')
+
+  // Composer form state
   const [topic, setTopic] = useState('')
   const [tone, setTone] = useState('Professional')
   const [language, setLanguage] = useState('English')
@@ -9,41 +59,169 @@ function App() {
   const [imageCount, setImageCount] = useState('3')
   const [heroImage, setHeroImage] = useState(true)
   const [style, setStyle] = useState('Minimal line art')
-  const [notice, setNotice] = useState('')
+
+  // Generation state
+  const [notice, setNotice] = useState(null)
   const [isLoading, setIsLoading] = useState(false)
+  const [generationStage, setGenerationStage] = useState('idle') // idle | streaming | images | done
   const [generatedBlog, setGeneratedBlog] = useState('')
   const [generatedImages, setGeneratedImages] = useState([])
+  const [activeMeta, setActiveMeta] = useState({
+    topic: '',
+    tone: 'Professional',
+    language: 'English',
+    style: 'Minimal line art',
+    heroImage: true,
+    expectedImageCount: 0,
+  })
+
+  // Saved library state
+  const [projects, setProjects] = useState(loadStoredProjects)
+
+  const abortControllerRef = useRef(null)
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (theme === 'dark') {
+      root.classList.add('dark')
+    } else {
+      root.classList.remove('dark')
+    }
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, theme)
+    } catch {
+      // Ignore storage failures
+    }
+  }, [theme])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PROJECTS_KEY, JSON.stringify(projects))
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [projects])
+
+  function handleNavigate(sectionId, hash) {
+    setActiveSection(sectionId)
+    const target = document.querySelector(hash)
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
+  function handleResetForNew() {
+    setTopic('')
+    setNotice(null)
+    handleNavigate('composer', '#new-blog')
+    setTimeout(() => {
+      document.getElementById('topic')?.focus()
+    }, 250)
+  }
+
+  function handleStopGeneration() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    setIsLoading(false)
+    setGenerationStage('idle')
+    setNotice({
+      tone: 'info',
+      message: 'Generation stopped. Any text streamed so far remains below.',
+    })
+  }
+
+  function saveProjectSnapshot(content, images, meta) {
+    const cleaned = (content || '').trim()
+    if (!cleaned) return
+    const stats = computeReadStats(cleaned)
+    const projectRecord = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title: extractBlogTitle(cleaned, meta.topic),
+      topic: meta.topic,
+      tone: meta.tone,
+      length: meta.length,
+      language: meta.language,
+      style: meta.style,
+      content: cleaned,
+      images: images || [],
+      words: stats.words,
+      createdAt: new Date().toISOString(),
+    }
+    setProjects((prev) => [projectRecord, ...prev].slice(0, 30))
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
 
-    if (!topic.trim()) {
-      setNotice('Please enter a topic before creating your blog.')
+    const trimmedTopic = topic.trim()
+    if (trimmedTopic.length < 3) {
+      setNotice({
+        tone: 'error',
+        message: 'Please enter at least 3 characters for your blog topic.',
+      })
+      document.getElementById('topic')?.focus()
       return
     }
 
+    if (trimmedTopic.length > 200) {
+      setNotice({
+        tone: 'error',
+        message: 'Topic must be 200 characters or fewer.',
+      })
+      document.getElementById('topic')?.focus()
+      return
+    }
+
+    const totalExpectedImages = Number(imageCount) + (heroImage ? 1 : 0)
+    const runMeta = {
+      topic: trimmedTopic,
+      tone,
+      length,
+      language,
+      style,
+      heroImage,
+      expectedImageCount: totalExpectedImages,
+    }
+
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
     setIsLoading(true)
-    setNotice('')
+    setGenerationStage('streaming')
+    setNotice(null)
     setGeneratedBlog('')
+    setGeneratedImages([])
+    setActiveMeta(runMeta)
+
+    setTimeout(() => {
+      document
+        .getElementById('article-canvas')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }, 120)
+
+    let accumulatedText = ''
+    let finalImages = []
 
     try {
       const response = await fetch(
-        'http://localhost:8000/api/blogs/generate-stream',
+        `${API_BASE_URL}/api/blogs/generate-stream`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
+          signal: controller.signal,
           body: JSON.stringify({
-            topic: topic.trim(),
+            topic: trimmedTopic,
             tone: tone.toLowerCase(),
             length: length.toLowerCase(),
-            language: language,
+            language,
             imageCount: Number(imageCount),
-            heroImage: heroImage,
-            style: style,
+            heroImage,
+            style,
           }),
-
         }
       )
 
@@ -53,455 +231,451 @@ function App() {
       }
 
       if (!response.body) {
-        throw new Error('No response body received from the server.')
+        throw new Error('No response stream received from the server.')
       }
 
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
-      let accumulatedText = ''
 
       while (true) {
         const { value, done } = await reader.read()
-
-        if (done) {
-          break
-        }
-
+        if (done) break
         accumulatedText += decoder.decode(value, { stream: true })
         setGeneratedBlog(accumulatedText)
       }
-      console.log('Stream finished successfully')
+
       accumulatedText += decoder.decode()
       setGeneratedBlog(accumulatedText)
 
-      if (Number(imageCount) > 0 || heroImage) {
-        setNotice('Blog generated. Now creating images...')
+      if (totalExpectedImages > 0) {
+        setGenerationStage('images')
+        setNotice({
+          tone: 'info',
+          message: `Article draft complete. Creating ${totalExpectedImages} ${
+            totalExpectedImages === 1 ? 'visual' : 'visuals'
+          }...`,
+        })
 
         try {
           const imageResponse = await fetch(
-            'http://localhost:8000/api/blogs/generate-images',
+            `${API_BASE_URL}/api/blogs/generate-images`,
             {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
               },
+              signal: controller.signal,
               body: JSON.stringify({
-                topic: topic.trim(),
+                topic: trimmedTopic,
                 imageCount: Number(imageCount),
-                heroImage: heroImage,
-                style: style,
+                heroImage,
+                style,
               }),
             }
           )
 
           if (!imageResponse.ok) {
-            throw new Error('Failed to generate images.')
+            throw new Error('Image service returned an error.')
           }
 
           const imageData = await imageResponse.json()
-          setGeneratedImages(imageData.images)
-
+          finalImages = Array.isArray(imageData.images) ? imageData.images : []
+          setGeneratedImages(finalImages)
+          setNotice({
+            tone: 'success',
+            message: 'Story and illustrations are ready and saved to your library.',
+          })
         } catch (imageError) {
-          setNotice(
-            `Blog generated, but images could not be generated: ${imageError.message}`
-          )
+          if (imageError.name === 'AbortError') return
+          setNotice({
+            tone: 'error',
+            message: `Article generated, but visuals could not be created: ${imageError.message}`,
+          })
         }
+      } else {
+        setNotice({
+          tone: 'success',
+          message: 'Story generated and saved to your library.',
+        })
       }
+
+      setGenerationStage('done')
+      saveProjectSnapshot(accumulatedText, finalImages, runMeta)
     } catch (error) {
-      setNotice(error.message || 'Something went wrong while generating the blog.')
+      if (error.name === 'AbortError') return
+      setGenerationStage('idle')
+      setNotice({
+        tone: 'error',
+        message:
+          error.message || 'Unable to reach the AI Blog Studio backend.',
+      })
     } finally {
-      console.log('Finally block executed')
+      abortControllerRef.current = null
       setIsLoading(false)
     }
   }
+
+  function handleOpenProject(project) {
+    setGeneratedBlog(project.content)
+    setGeneratedImages(project.images || [])
+    setActiveMeta({
+      topic: project.topic,
+      tone: project.tone,
+      language: project.language,
+      style: project.style || 'Minimal line art',
+      heroImage: (project.images || []).length > 0,
+      expectedImageCount: (project.images || []).length,
+    })
+    setGenerationStage('done')
+    setTimeout(() => {
+      document
+        .getElementById('article-canvas')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 80)
+  }
+
+  function handleDeleteProject(projectId) {
+    setProjects((prev) => prev.filter((item) => item.id !== projectId))
+  }
+
+  // Live aggregated metrics
+  const totalSavedWords = projects.reduce((sum, p) => sum + (p.words || 0), 0)
+  const activeDraftWords =
+    generationStage === 'streaming' || generationStage === 'images'
+      ? computeReadStats(generatedBlog).words
+      : 0
+  const totalWords = totalSavedWords + activeDraftWords
+  const totalImages =
+    projects.reduce((sum, p) => sum + (p.images?.length || 0), 0) +
+    (generationStage === 'images' ? generatedImages.length : 0)
+
+  const workflowSteps = [
+    {
+      num: '01',
+      title: 'Frame your brief',
+      desc: 'Define the topic, voice, language, and illustration style.',
+      active: generationStage === 'idle',
+      completed: generationStage !== 'idle' && Boolean(topic.trim()),
+    },
+    {
+      num: '02',
+      title: 'Stream the story',
+      desc: 'Structured headings, narrative flow, and clean Markdown.',
+      active: generationStage === 'streaming',
+      completed: generationStage === 'images' || generationStage === 'done',
+    },
+    {
+      num: '03',
+      title: 'Render visuals & export',
+      desc: 'Custom cover art, inline figures, and one-click .md export.',
+      active: generationStage === 'images',
+      completed: generationStage === 'done',
+    },
+  ]
+
   return (
-    <div className="dashboard">
-      <aside className="sidebar">
-        <a className="brand" href="#dashboard">
-          <span className="brand-icon">✳</span>
-          <span>
-            <strong>blogstudio</strong>
-            <small>AI CREATIVE WORKSPACE</small>
-          </span>
-        </a>
+    <div className="flex min-h-screen bg-background text-foreground">
+      <StudioSidebar
+        activeSection={activeSection}
+        onNavigate={handleNavigate}
+        projectCount={projects.length}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
 
-        <div className="workspace-label">WORKSPACE</div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Sticky Topbar */}
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-border bg-background/85 px-4 backdrop-blur-md sm:px-8">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="grid h-9 w-9 place-items-center rounded-xl border border-border bg-card text-foreground hover:bg-muted lg:hidden"
+            >
+              <Menu className="h-4 w-4" aria-hidden="true" />
+            </button>
 
-        <nav className="navigation">
-          <a className="nav-item active" href="#dashboard">
-            <span className="nav-icon">⌂</span>
-            Dashboard
-          </a>
-
-          <a className="nav-item" href="#new-blog">
-            <span className="nav-icon">＋</span>
-            Create a blog
-          </a>
-
-          <a
-            className="nav-item"
-            href="#projects"
-            onClick={() =>
-              setNotice('Your saved blog projects will appear here.')
-            }
-          >
-            <span className="nav-icon">▤</span>
-            My projects
-          </a>
-
-          <a
-            className="nav-item"
-            href="#themes"
-            onClick={() =>
-              setNotice('More theme customization is coming soon.')
-            }
-          >
-            <span className="nav-icon">◈</span>
-            Themes
-          </a>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="help-card">
-            <div className="help-icon">✦</div>
-            <h3>Your next great idea starts here.</h3>
-            <p>Turn a simple thought into a structured article.</p>
-            <a href="#new-blog">Start writing ↗</a>
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground">Workspace</span>
+              <span className="text-muted-foreground/50">/</span>
+              <span className="font-semibold text-foreground capitalize">
+                {activeSection}
+              </span>
+            </nav>
           </div>
 
-          <div className="profile">
-            <div className="avatar">N</div>
-            <div className="profile-info">
-              <strong>Personal workspace</strong>
-              <span>Local development</span>
+          <div className="flex items-center gap-2.5">
+            <div className="hidden items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground sm:inline-flex">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'h-2 w-2 rounded-full',
+                  isLoading
+                    ? 'bg-brand animate-pulse'
+                    : 'bg-success'
+                )}
+              />
+              <span>
+                {isLoading
+                  ? generationStage === 'images'
+                    ? 'Rendering visuals'
+                    : 'Streaming text'
+                  : 'Studio ready'}
+              </span>
             </div>
-            <span className="profile-menu">···</span>
-          </div>
-        </div>
-      </aside>
 
-      <main className="main-content" id="dashboard">
-        <header className="topbar">
-          <div className="breadcrumb">
-            Workspace <span>/</span> <strong>Dashboard</strong>
-          </div>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={
+                theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
+              }
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Moon className="h-4 w-4" aria-hidden="true" />
+              )}
+            </Button>
 
-          <div className="topbar-right">
-            <span className="status-dot" />
-            Development mode
-            <div className="top-avatar">N</div>
+            <Button variant="primary" size="sm" onClick={handleResetForNew}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">New Story</span>
+            </Button>
           </div>
         </header>
 
-        <div className="page-content">
-          <section className="welcome-section">
-            <div>
-              <div className="eyebrow">
-                <span className="eyebrow-star">✳</span>
-                YOUR CREATIVE SPACE
+        {/* Main Studio Content */}
+        <main className="mx-auto w-full max-w-[1380px] flex-1 px-4 py-8 sm:px-8 lg:py-10">
+          {/* Editorial Hero Header */}
+          <section
+            id="studio"
+            className="relative mb-8 overflow-hidden rounded-3xl border border-border bg-card px-6 py-8 shadow-xs sm:px-10 sm:py-10"
+          >
+            <div
+              aria-hidden="true"
+              className="editorial-grid-bg pointer-events-none absolute inset-0 opacity-55 [mask-image:radial-gradient(ellipse_at_top_right,black_20%,transparent_75%)]"
+            />
+
+            <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+              <div className="max-w-2xl">
+                <Badge variant="brand" className="mb-4">
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  Editorial AI Workspace
+                </Badge>
+
+                <h1 className="font-serif text-4xl font-medium tracking-tight text-foreground sm:text-5xl sm:leading-[1.08]">
+                  Good ideas deserve{' '}
+                  <span className="italic text-brand">great stories.</span>
+                </h1>
+
+                <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
+                  Turn a rough note into a structured, illustrated article.
+                  Stream clean Markdown in real time and pair it with bespoke
+                  editorial visuals.
+                </p>
               </div>
 
-              <h1>
-                Good ideas deserve
-                <br />
-                <span>great stories.</span>
-              </h1>
-
-              <p className="welcome-description">
-                Your next article is just an idea away. Let's make
-                something worth reading.
-              </p>
-            </div>
-
-            <a className="primary-button hero-button" href="#new-blog">
-              <span>＋</span> New blog
-            </a>
-          </section>
-
-          <section className="stats-grid">
-            <article className="stat-card">
-              <div className="stat-top">
-                <span>YOUR PROJECTS</span>
-                <span className="stat-icon purple">▤</span>
-              </div>
-              <div className="stat-value">0</div>
-              <p>Blogs created so far</p>
-            </article>
-
-            <article className="stat-card">
-              <div className="stat-top">
-                <span>IN PROGRESS</span>
-                <span className="stat-icon orange">◷</span>
-              </div>
-              <div className="stat-value">0</div>
-              <p>Drafts in progress</p>
-            </article>
-
-            <article className="stat-card">
-              <div className="stat-top">
-                <span>YOUR LIBRARY</span>
-                <span className="stat-icon green">▧</span>
-              </div>
-              <div className="stat-value">0</div>
-              <p>Images generated</p>
-            </article>
-          </section>
-
-          <section className="workspace-grid">
-            <article className="creation-card" id="new-blog">
-              <div className="card-heading">
-                <div>
-                  <div className="section-kicker">LET'S GET STARTED</div>
-                  <h2>Create something new</h2>
-                  <p>Tell us what you want your next blog to be about.</p>
-                </div>
-
-                <div className="heading-icon">✎</div>
-              </div>
-
-              <form onSubmit={handleSubmit}>
-                <div className="field-group">
-                  <label htmlFor="topic">Blog topic or starting notes</label>
-
-                  <textarea
-                    id="topic"
-                    value={topic}
-                    onChange={(event) => setTopic(event.target.value)}
-                    placeholder="e.g. How artificial intelligence is changing education..."
-                    rows={4}
-                    maxLength={100000}
-                  />
-
-                  <div className="field-hint">
-                    Start with a topic, an outline, or your own notes.
-                  </div>
-                </div>
-
-                <div className="field-grid">
-                  <div className="field-group">
-                    <label htmlFor="tone">Writing tone</label>
-                    <select
-                      id="tone"
-                      value={tone}
-                      onChange={(event) => setTone(event.target.value)}
-                    >
-                      <option>Professional</option>
-                      <option>Casual</option>
-                      <option>Educational</option>
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label htmlFor="language">Language</label>
-                    <select
-                      id="language"
-                      value={language}
-                      onChange={(event) => setLanguage(event.target.value)}
-                    >
-                      <option>English</option>
-                      <option>Hindi</option>
-                      <option>Hinglish</option>
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label htmlFor="length">Article length</label>
-                    <select
-                      id="length"
-                      value={length}
-                      onChange={(event) => setLength(event.target.value)}
-                    >
-                      <option>Short</option>
-                      <option>Medium</option>
-                      <option>Long</option>
-                    </select>
-                  </div>
-
-                  <div className="field-group">
-                    <label htmlFor="imageCount">AI images</label>
-                    <select
-                      id="imageCount"
-                      value={imageCount}
-                      onChange={(event) =>
-                        setImageCount(event.target.value)
-                      }
-                    >
-                      {Array.from({ length: 9 }, (_, index) => (
-                        <option key={index} value={index}>
-                          {index} images
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="field-group theme-field" id="themes">
-                  <label>Visual style</label>
-
-                  <div className="style-options">
-                    {[
-                      'Minimal line art',
-                      'Flat illustration',
-                      'Photographic',
-                    ].map((option) => (
-                      <button
-                        className={`style-option ${style === option ? 'selected' : ''
-                          }`}
-                        type="button"
-                        key={option}
-                        onClick={() => setStyle(option)}
-                      >
-                        <span className="style-dot" />
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <label className="toggle-row">
-                  <span className="toggle-copy">
-                    <strong>Include a hero image</strong>
-                    <small>A cover image at the top of your article.</small>
-                  </span>
-
-                  <input
-                    type="checkbox"
-                    checked={heroImage}
-                    onChange={(event) =>
-                      setHeroImage(event.target.checked)
-                    }
-                  />
-
-                  <span className="toggle-switch" />
-                </label>
-
-                <button
-                  className="primary-button submit-button"
-                  type="submit"
-                  disabled={isLoading}
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  variant="primary"
+                  size="lg"
+                  onClick={() => handleNavigate('composer', '#new-blog')}
                 >
-                  {isLoading ? 'Generating...' : 'Generate Blog'}
-                  {!isLoading && <span> →</span>}
-                </button>
+                  Start composing
+                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </section>
 
-                {notice && (
-                  <p className="form-notice" role="status">
-                    {notice}
+          {/* Metrics Strip */}
+          <section
+            aria-label="Workspace statistics"
+            className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3"
+          >
+            <Card className="p-5 transition-transform duration-150 hover:-translate-y-0.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Saved Stories
+                </span>
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-soft text-brand">
+                  <BookOpen className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </div>
+              <div className="mt-3 font-serif text-3xl font-medium tracking-tight text-foreground">
+                {projects.length}
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Articles archived in your library
+              </p>
+            </Card>
+
+            <Card className="p-5 transition-transform duration-150 hover:-translate-y-0.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Words Drafted
+                </span>
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-accent-soft text-accent-soft-foreground">
+                  <Feather className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </div>
+              <div className="mt-3 font-serif text-3xl font-medium tracking-tight text-foreground">
+                {totalWords.toLocaleString()}
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Across saved and active drafts
+              </p>
+            </Card>
+
+            <Card className="p-5 transition-transform duration-150 hover:-translate-y-0.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  Visuals Created
+                </span>
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-success-soft text-success">
+                  <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </div>
+              <div className="mt-3 font-serif text-3xl font-medium tracking-tight text-foreground">
+                {totalImages}
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Hero covers &amp; inline illustrations
+              </p>
+            </Card>
+          </section>
+
+          {/* Main Composer + Editorial Process Sidebar */}
+          <section className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1.5fr)_350px]">
+            <BriefForm
+              topic={topic}
+              onTopicChange={setTopic}
+              tone={tone}
+              onToneChange={setTone}
+              language={language}
+              onLanguageChange={setLanguage}
+              length={length}
+              onLengthChange={setLength}
+              imageCount={imageCount}
+              onImageCountChange={setImageCount}
+              heroImage={heroImage}
+              onHeroImageChange={setHeroImage}
+              style={style}
+              onStyleChange={setStyle}
+              isLoading={isLoading}
+              generationStage={generationStage}
+              notice={notice}
+              onSubmit={handleSubmit}
+              onStop={handleStopGeneration}
+            />
+
+            <aside className="flex flex-col gap-5 xl:sticky xl:top-24">
+              <Card>
+                <CardContent className="p-6">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-brand">
+                    The Process
+                  </span>
+                  <h2 className="mt-1 font-serif text-xl font-medium text-foreground">
+                    From spark to publication
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    Live progress updates here as your story takes shape.
                   </p>
-                )}
 
-                <p className="form-footnote">
-                  Your ideas stay yours. Generation will be connected next.
-                </p>
-              </form>
-
-              {generatedImages.length > 0 && (
-                <section className="generated-images">
-                  <h2>Generated Images</h2>
-
-                  <div className="generated-images-grid">
-                    {generatedImages.map((imageUrl, index) => (
-                      <img
-                        key={imageUrl}
-                        src={`http://localhost:8000${imageUrl}`}
-                        alt={`AI-generated illustration ${index + 1} about ${topic}`}
-                      />
+                  <ol className="mt-6 space-y-5">
+                    {workflowSteps.map((step, index) => (
+                      <li key={step.num} className="relative flex gap-3.5">
+                        {index < workflowSteps.length - 1 && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-9 left-4 h-6 w-px bg-border"
+                          />
+                        )}
+                        <div
+                          className={cn(
+                            'grid h-8 w-8 shrink-0 place-items-center rounded-xl border font-mono text-[11px] font-bold transition-colors',
+                            step.completed
+                              ? 'border-success/40 bg-success-soft text-success'
+                              : step.active
+                                ? 'border-brand/50 bg-brand-soft text-brand'
+                                : 'border-border bg-muted/50 text-muted-foreground'
+                          )}
+                        >
+                          {step.completed ? (
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            step.num
+                          )}
+                        </div>
+                        <div className="pt-0.5">
+                          <h3 className="text-xs font-bold text-foreground">
+                            {step.title}
+                          </h3>
+                          <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">
+                            {step.desc}
+                          </p>
+                        </div>
+                      </li>
                     ))}
-                  </div>
-                </section>
-              )}
-              {generatedBlog && (
-                <section className="generated-blog">
-                  <h2>Generated Blog</h2>
-                  <div className="generated-blog-content">
-                    {generatedBlog}
-                  </div>
-                </section>
-              )}
-            </article>
+                  </ol>
+                </CardContent>
+              </Card>
 
-            <aside className="right-column">
-              <article className="workflow-card">
-                <div className="section-kicker">THE PROCESS</div>
-                <h2>From idea to article</h2>
-                <p className="workflow-intro">
-                  A simple workflow for turning your thoughts into
-                  something publishable.
+              <div className="relative overflow-hidden rounded-2xl bg-primary p-6 text-primary-foreground shadow-sm">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-10 -right-10 h-36 w-36 rounded-full bg-brand/30 blur-2xl"
+                />
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-primary-foreground/70">
+                  Editorial Principle
+                </span>
+                <h3 className="mt-2 font-serif text-2xl font-medium leading-snug">
+                  Start messy.{' '}
+                  <span className="italic text-primary-foreground/80">
+                    Shape clarity.
+                  </span>
+                </h3>
+                <p className="mt-2.5 text-xs leading-relaxed text-primary-foreground/75">
+                  A specific angle beats a broad prompt. Try naming who the
+                  reader is or the single takeaway you want them to remember.
                 </p>
-
-                <div className="workflow-step">
-                  <div className="step-number">01</div>
-                  <div>
-                    <h3>Share your idea</h3>
-                    <p>Choose a topic, tone, and direction.</p>
-                  </div>
-                </div>
-
-                <div className="step-connector" />
-
-                <div className="workflow-step">
-                  <div className="step-number">02</div>
-                  <div>
-                    <h3>Build the story</h3>
-                    <p>Plan the structure and develop your content.</p>
-                  </div>
-                </div>
-
-                <div className="step-connector" />
-
-                <div className="workflow-step">
-                  <div className="step-number">03</div>
-                  <div>
-                    <h3>Make it yours</h3>
-                    <p>Edit, add visuals, and prepare to export.</p>
-                  </div>
-                </div>
-
-                <div className="workflow-footer">
-                  <span className="live-dot" />
-                  Your creative workspace is ready
-                </div>
-              </article>
-
-              <article className="tip-card">
-                <div className="tip-decoration">✳</div>
-                <div className="section-kicker">A LITTLE INSPIRATION</div>
-                <h2>Start messy. Make it meaningful.</h2>
-                <p>
-                  You don't need a perfect first draft. You just need
-                  somewhere to begin.
-                </p>
-              </article>
+              </div>
             </aside>
           </section>
 
-          <section className="projects-section" id="projects">
-            <div className="projects-heading">
-              <div>
-                <div className="section-kicker">YOUR LIBRARY</div>
-                <h2>Recent projects</h2>
-              </div>
+          {/* Live Article & Visuals Canvas */}
+          <ArticleCanvas
+            topic={activeMeta.topic}
+            tone={activeMeta.tone}
+            language={activeMeta.language}
+            style={activeMeta.style}
+            blogContent={generatedBlog}
+            images={generatedImages}
+            hasHeroImage={activeMeta.heroImage}
+            expectedImageCount={activeMeta.expectedImageCount}
+            isLoading={isLoading}
+            generationStage={generationStage}
+          />
 
-              <span className="project-count">0 projects</span>
-            </div>
+          {/* Saved Stories Library */}
+          <ProjectsLibrary
+            projects={projects}
+            onOpenProject={handleOpenProject}
+            onDeleteProject={handleDeleteProject}
+            onStartNew={handleResetForNew}
+          />
 
-            <div className="empty-projects">
-              <div className="empty-icon">▤</div>
-              <h3>Your story starts here</h3>
-              <p>
-                Your saved blogs will appear here once we connect the
-                project to the backend.
-              </p>
-              <a href="#new-blog">Create your first blog →</a>
-            </div>
-          </section>
-
-          <footer className="page-footer">
-            <span>AI BLOG STUDIO</span>
-            <span>Built for ideas that deserve to be shared.</span>
+          <footer className="mt-14 flex flex-col items-start justify-between gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center">
+            <span className="font-mono text-[11px] uppercase tracking-[0.14em]">
+              AI Blog Studio
+            </span>
+            <span>Crafted for ideas worth reading.</span>
           </footer>
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }
