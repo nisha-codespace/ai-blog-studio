@@ -1,3 +1,4 @@
+import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -43,27 +44,6 @@ class ImageRequest(BaseModel):
 
 # Define streaming endpoint route
 @router.post("/generate-stream")
-async def generate_blog_stream_endpoint(request: BlogRequest):
-    topic = request.topic.strip()
-
-    if len(topic) < 3:
-        raise HTTPException(
-            status_code=422,
-            detail="Topic must contain at least 3 non-space characters.",
-        )
-
-    return StreamingResponse(
-        generate_blog_stream(
-            topic=topic,
-            tone=request.tone,
-            length=request.length,
-            language=request.language,
-            image_count=request.image_count,
-            hero_image=request.hero_image,
-            style=request.style,
-        ),
-        media_type="text/plain"
-    )
 @router.post("/generate-images")
 async def generate_images_endpoint(request: ImageRequest):
     topic = request.topic.strip()
@@ -78,11 +58,31 @@ async def generate_images_endpoint(request: ImageRequest):
 
     images = []
 
-    for _ in range(total_images):
-        image_url = await generate_image(
-            topic=topic,
-            style=request.style
-        )
-        images.append(image_url)
+    try:
+        for _ in range(total_images):
+            image_url = await generate_image(
+                topic=topic,
+                style=request.style
+            )
 
-    return {"images": images}
+            images.append(image_url)
+
+        return {"images": images}
+
+    except httpx.HTTPStatusError:
+        raise HTTPException(
+            status_code=502,
+            detail="Image generation service returned an error."
+        )
+
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to communicate with image generation service."
+        )
+
+    except (KeyError, ValueError):
+        raise HTTPException(
+            status_code=502,
+            detail="Invalid response received from image generation service."
+        )
